@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Sugar Drift · Private Playtest</title>
+  <style>
+    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#2c589d;color:white;font-family:system-ui,sans-serif}
+    main{position:fixed;inset:0;display:grid;place-items:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);box-sizing:border-box}
+    canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+    #loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;background:linear-gradient(160deg,#234689,#977fc1)}
+    #loading[hidden]{display:none}
+    #loading span{text-align:center;font-weight:700;font-size:1.15rem;letter-spacing:.02em}
+    #loading small{display:block;font-size:.85rem;font-weight:500;margin-top:10px}
+    #loading[data-error]{pointer-events:auto}
+  
+    #gate{position:absolute;inset:0;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:radial-gradient(circle at 28% 21%,#71c3fb55 0,transparent 42%),radial-gradient(circle at 90% 80%,#ec8de04b 0,transparent 47%),linear-gradient(150deg,#2859a3,#7c93c9 60%,#b18fbf);z-index:2}
+    #gate[hidden]{display:none}
+    .gate-card{width:min(100%,340px);box-sizing:border-box;padding:30px 26px;border:1px solid #ffffff88;border-radius:28px;background:linear-gradient(155deg,#fff9,#e5f6ffcc);box-shadow:0 26px 60px #263f6d66,inset 0 1px 1px #fff;color:#293d66;text-align:center;backdrop-filter:blur(16px)}
+    .treat{margin:0 auto 16px;width:52px;height:50px;border-radius:46% 46% 42% 42%;background:radial-gradient(ellipse at 28% 18%,#fff 0 4%,#ffffffa0 5% 12%,transparent 15%),linear-gradient(145deg,#ffcaec,#ef4488 48%,#ad245f);box-shadow:inset 0 2px 3px #fff8,inset 0 -5px 8px #a0276e80,0 7px 8px #632d6d30;transform:rotate(-12deg)}
+    h1{font-size:30px;line-height:1.1;font-weight:850;letter-spacing:-.06em;margin:0 0 6px}
+    .private-tag{font-size:11px;letter-spacing:.16em;text-transform:uppercase;font-weight:800;color:#586e9c}
+    .gate-card p{margin:15px 0 22px;font-size:14px;line-height:1.5;color:#435776}
+    #pass{display:block;width:100%;box-sizing:border-box;padding:14px 14px;border-radius:13px;border:1px solid #a3b6d0;background:#fffdfd;color:#25345e;font-size:16px;outline:none}
+    #pass:focus{border:2px solid #388bd5;padding:13px}
+    #unlock{font:750 16px system-ui;width:100%;border:0;border-radius:15px;color:white;padding:14px;margin-top:12px;background:linear-gradient(180deg,#43c1eb,#1684cc 70%,#176cae);box-shadow:0 4px 0 #185f9b,inset 0 2px 2px #ffffff70;cursor:pointer}
+    #unlock:disabled{opacity:.65;cursor:wait}
+    #gate-error{color:#a52358;font-size:13px;line-height:1.35;margin:14px 0 0;min-height:18px}
+    @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  </style>
+</head>
+<body>
+<main><canvas id="game" tabindex="0" aria-label="Sugar Drift game"></canvas><div id="loading"><span>Loading Sugar Drift…<small>Private playtest</small></span></div></main>
+<section id="gate" aria-label="Password-protected game"><form class="gate-card" id="password-form"><div class="treat" aria-hidden="true"></div><div class="private-tag">Private playtest</div><h1>Sugar Drift</h1><p>Enter the playtest password to unlock the game.</p><input id="pass" type="password" autocomplete="current-password" aria-label="Playtest password" placeholder="Playtest password" required spellcheck="false"><button id="unlock" type="submit">Unlock &amp; play</button><div id="gate-error" role="status" aria-live="polite"></div></form></section>
+<script src="runtime/rive.js"></script>
+<script>
+(async () => {
+  // Enable the threaded renderer/audio only when the browser supports isolation.
+  // The service worker adds isolation locally; the game remains encrypted until unlocked.
+  if(!window.crossOriginIsolated && navigator.serviceWorker){
+    try{
+      const first=!sessionStorage.getItem("sugar-drift-isolation-attempt");
+      if(first){
+        sessionStorage.setItem("sugar-drift-isolation-attempt","1");
+        await navigator.serviceWorker.register("isolated-preview.js",{scope:"./"});
+        await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(r,2000))]);
+        if(!navigator.serviceWorker.controller)await Promise.race([new Promise(r=>navigator.serviceWorker.addEventListener("controllerchange",r,{once:true})),new Promise(r=>setTimeout(r,1000))]);
+        if(navigator.serviceWorker.controller){location.reload();return;}
+      }
+    }catch{ /* Continue with the non-threaded browser runtime. */ }
+  }
+  const gate=document.querySelector('#gate'), form=document.querySelector('#password-form'), input=document.querySelector('#pass'), button=document.querySelector('#unlock'), error=document.querySelector('#gate-error');
+  let gameBytes;
+  await new Promise(resolve=>{
+    form.addEventListener('submit',async event=>{
+      event.preventDefault(); if(button.disabled)return;
+      button.disabled=true; button.textContent='Unlocking…'; error.textContent='';
+      try{
+        if(!window.crypto?.subtle)throw Error('Secure browser required');
+        const response=await fetch('game.enc',{cache:'no-store'});
+        if(!response.ok)throw Error('Build unavailable');
+        const bytes=new Uint8Array(await response.arrayBuffer());
+        if(bytes.length<45)throw Error('Build unavailable');
+        const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(input.value),'PBKDF2',false,['deriveKey']);
+        const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes.slice(0,16),iterations:600000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['decrypt']);
+        gameBytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(16,28)},key,bytes.slice(28));
+        input.value=''; gate.hidden=true; resolve();
+      }catch(err){
+        input.value=''; input.focus();
+        error.textContent=err.name==='OperationError'?'Incorrect password. Please try again.':'Unable to unlock. Check your connection and try again.';
+        button.disabled=false; button.textContent='Unlock & play';
+      }
+    });
+  });
+  const canvas=document.querySelector('#game'), loading=document.querySelector('#loading');
+  const base=new URL('runtime/',location.href);
+  const asset=name=>new URL(name,base).href;
+  rive.RuntimeLoader.setWasmUrl(asset('rive.wasm'));
+  rive.RuntimeLoader.setWasmFallbackUrl(asset('rive_fallback.wasm'));
+  rive.RuntimeLoader.setWasmThreadsUrl(asset('rive_threads.wasm'));
+  rive.RuntimeLoader.setReplayWorker(false);
+  const key='sugar-drift-progress-v1';
+  let save, instance;
+  const persist=()=>{try{if(save?.value){const data=JSON.parse(save.value);if(data.v===1&&typeof data.stars==='string'&&/^[0-3]{50}$/.test(data.stars))localStorage.setItem(key,save.value)}}catch{}};
+  const resize=()=>{if(instance){instance.resizeDrawingSurfaceToCanvas(Math.min(window.devicePixelRatio||1,2));}};
+  const fail=err=>{loading.hidden=false;loading.dataset.error='true';loading.innerHTML='<span>Unable to start Sugar Drift.<small>Reload this page in a modern browser.</small></span>';console.error('Sugar Drift load error',err);};
+  instance=new rive.Rive({
+    buffer:gameBytes, canvas, artboard:'Sugar Drift Layout', stateMachine:'State Machine 1', autoplay:true, autoBind:true,
+    layout:new rive.Layout({fit:rive.Fit.Layout,alignment:rive.Alignment.Center}),
+    enableMultiTouch:true, dispatchPointerExit:true, enableRiveAssetCDN:false,
+    onLoad:()=>{
+      resize();
+      const vm=instance.viewModelInstance;
+      const restore=vm?.string('restoreState');
+      save=vm?.string('saveState');
+      if(restore){try{const previous=localStorage.getItem(key);if(previous)restore.value=previous}catch{}}
+      if(save)save.on(persist);
+      loading.hidden=true;
+      canvas.focus({preventScroll:true});
+    },
+    onLoadError:fail
+  });
+  new ResizeObserver(resize).observe(canvas);
+  window.addEventListener('pagehide',persist);
+  canvas.addEventListener('pointerdown',()=>canvas.focus({preventScroll:true}));
+})();
+</script>
+</body>
+</html>
