@@ -65,7 +65,7 @@
         const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(input.value),'PBKDF2',false,['deriveKey']);
         const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes.slice(0,16),iterations:600000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['decrypt']);
         gameBytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(16,28)},key,bytes.slice(28));
-        input.value=''; gate.hidden=true; resolve();
+        input.blur(); input.value=''; gate.hidden=true; gate.remove(); resolve();
       }catch(err){
         input.value=''; input.focus();
         error.textContent=err.name==='OperationError'?'Incorrect password. Please try again.':'Unable to unlock. Check your connection and try again.';
@@ -74,7 +74,7 @@
     });
   });
   const canvas=document.querySelector('#game'), loading=document.querySelector('#loading');
-  const base=new URL('runtime/',location.href);
+  const gameHost=canvas.parentElement; const lockGameTextInput=el=>{if(el instanceof HTMLInputElement && gameHost.contains(el)){el.readOnly=true; el.inputMode='none';}}; const protectGameInputs=()=>gameHost.querySelectorAll('input').forEach(lockGameTextInput); new MutationObserver(protectGameInputs).observe(gameHost,{childList:true,subtree:true}); gameHost.addEventListener('focusin',event=>lockGameTextInput(event.target),true); protectGameInputs(); const base=new URL('runtime/',location.href);
   const asset=name=>new URL(name,base).href;
   rive.RuntimeLoader.setWasmUrl(asset('rive.wasm'));
   rive.RuntimeLoader.setWasmFallbackUrl(asset('rive_fallback.wasm'));
@@ -96,7 +96,7 @@
       save=vm?.string('saveState');
       if(restore){try{const previous=localStorage.getItem(key);if(previous)restore.value=previous}catch{}}
       if(save)save.on(persist);
-      loading.hidden=true;
+      loading.hidden=true; protectGameInputs();
       canvas.focus({preventScroll:true});
     },
     onLoadError:fail
