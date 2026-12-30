@@ -82,6 +82,38 @@
   rive.RuntimeLoader.setReplayWorker(false);
   const key='sugar-drift-progress-v1';
   let save, instance;
+  // Rive 2.61.0 synthesizes pointerUp on touchcancel. Pass only cancelled IDs
+  // to the game before that callback, without intercepting runtime events.
+  const trackedTouches=new Set();
+  let cancelResetTimer;
+  const clearCancelledTouches=()=>{
+    clearTimeout(cancelResetTimer);
+    const property=instance?.viewModelInstance?.string('cancelledTouchIds');
+    if(property)property.value='';
+  };
+  canvas.addEventListener('touchstart',event=>{
+    clearCancelledTouches();
+    for(const touch of event.changedTouches)trackedTouches.add(touch.identifier);
+  },{capture:true,passive:true});
+  canvas.addEventListener('touchend',event=>{
+    clearCancelledTouches();
+    for(const touch of event.changedTouches)trackedTouches.delete(touch.identifier);
+  },{capture:true,passive:true});
+  canvas.addEventListener('touchcancel',event=>{
+    clearCancelledTouches();
+    const remaining=new Set(Array.from(event.touches,touch=>touch.identifier));
+    const cancelled=new Set(Array.from(event.changedTouches,touch=>touch.identifier));
+    for(const id of trackedTouches)if(!remaining.has(id))cancelled.add(id);
+    for(const id of cancelled)trackedTouches.delete(id);
+    const property=instance?.viewModelInstance?.string('cancelledTouchIds');
+    if(property&&cancelled.size)property.value='|'+Array.from(cancelled).join('|')+'|';
+    // Use a task, not a microtask, because the browser may run microtasks
+    // between native event listeners. Legitimate starts/ends clear eagerly.
+    cancelResetTimer=setTimeout(clearCancelledTouches,0);
+  },{capture:true,passive:true});
+  canvas.addEventListener('mousedown',clearCancelledTouches,{capture:true,passive:true});
+  canvas.addEventListener('mouseup',clearCancelledTouches,{capture:true,passive:true});
+
   const persist=()=>{try{if(save?.value){const data=JSON.parse(save.value);if(data.v===1&&typeof data.stars==='string'&&/^[0-3]{50}$/.test(data.stars))localStorage.setItem(key,save.value)}}catch{}};
   const resize=()=>{if(instance){instance.resizeDrawingSurfaceToCanvas(Math.min(window.devicePixelRatio||1,2));}};
   const fail=err=>{loading.hidden=false;loading.dataset.error='true';loading.innerHTML='<span>Unable to start Sugar Drift.<small>Reload this page in a modern browser.</small></span>';console.error('Sugar Drift load error',err);};
