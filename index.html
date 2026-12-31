@@ -26,52 +26,107 @@
     #pass:focus{border:2px solid #388bd5;padding:13px}
     #unlock{font:750 16px system-ui;width:100%;border:0;border-radius:15px;color:white;padding:14px;margin-top:12px;background:linear-gradient(180deg,#43c1eb,#1684cc 70%,#176cae);box-shadow:0 4px 0 #185f9b,inset 0 2px 2px #ffffff70;cursor:pointer}
     #unlock:disabled{opacity:.65;cursor:wait}
+    #gate-status a{color:#405c86;font-size:12px;font-weight:650;text-decoration:underline}
     #gate-error{color:#a52358;font-size:13px;line-height:1.35;margin:14px 0 0;min-height:18px}
     @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
   </style>
 </head>
 <body>
 <main><canvas id="game" tabindex="0" aria-label="Sugar Drift game"></canvas><div id="loading"><span>Loading Sugar Drift…<small>Private playtest</small></span></div></main>
-<section id="gate" aria-label="Password-protected game"><form class="gate-card" id="password-form"><div class="treat" aria-hidden="true"></div><div class="private-tag">Private playtest</div><h1>Sugar Drift</h1><p>Enter the playtest password to unlock the game.</p><input id="pass" type="password" autocomplete="current-password" aria-label="Playtest password" placeholder="Playtest password" required spellcheck="false"><button id="unlock" type="submit">Unlock &amp; play</button><div id="gate-error" role="status" aria-live="polite"></div></form></section>
-<script src="runtime/rive.js"></script>
+<section id="gate" aria-label="Password-protected game"><form class="gate-card" id="password-form" aria-busy="true"><div class="treat" aria-hidden="true"></div><div class="private-tag">Private playtest</div><h1>Sugar Drift</h1><p id="gate-status" role="status" aria-live="polite">Preparing the secure preview…<br><a href="./?gate-retry=1">Reload if needed</a></p><input id="pass" type="password" autocomplete="current-password" aria-label="Playtest password" placeholder="Playtest password" required spellcheck="false" disabled><button id="unlock" type="submit" disabled>Preparing…</button><div id="gate-error" role="status" aria-live="polite"></div></form></section>
+<script>
+  // Prevent native submissions even if a script or service worker is still loading.
+  document.querySelector('#password-form').addEventListener('submit',event=>event.preventDefault());
+</script>
 <script>
 (async () => {
-  // Enable the threaded renderer/audio only when the browser supports isolation.
-  // The service worker adds isolation locally; the game remains encrypted until unlocked.
+  const gate=document.querySelector('#gate'), form=document.querySelector('#password-form'), input=document.querySelector('#pass'), button=document.querySelector('#unlock'), status=document.querySelector('#gate-status'), error=document.querySelector('#gate-error');
+  const setReady=()=>{
+    form.setAttribute('aria-busy','false');
+    status.textContent='Enter the playtest password to unlock the game.';
+    input.disabled=false; button.disabled=false; button.textContent='Unlock & play';
+  };
+  const showStartupError=message=>{
+    form.setAttribute('aria-busy','false');
+    status.textContent='The secure preview could not start.';
+    input.disabled=true; button.disabled=false; button.type='button'; button.textContent='Reload page';
+    error.textContent=message;
+    button.addEventListener('click',()=>{const retry=new URL(location.href);retry.searchParams.set('gate-retry',Date.now().toString());location.replace(retry.href);},{once:true});
+  };
+  if(!window.crypto?.subtle){
+    showStartupError('A secure, modern browser is required.'); return;
+  }
+  // Keep the initial gate disabled through service-worker setup and a possible
+  // isolation reload. Never wait indefinitely for registration/control: the
+  // standard Rive fallback works without a service worker or worker threads.
   if(!window.crossOriginIsolated && navigator.serviceWorker){
     try{
       const first=!sessionStorage.getItem("sugar-drift-isolation-attempt");
       if(first){
         sessionStorage.setItem("sugar-drift-isolation-attempt","1");
-        await navigator.serviceWorker.register("isolated-preview.js",{scope:"./"});
-        await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(r,2000))]);
-        if(!navigator.serviceWorker.controller)await Promise.race([new Promise(r=>navigator.serviceWorker.addEventListener("controllerchange",r,{once:true})),new Promise(r=>setTimeout(r,1000))]);
+        let registrationTimer;
+        try{
+          await Promise.race([
+            navigator.serviceWorker.register("isolated-preview.js",{scope:"./",updateViaCache:"none"}),
+            new Promise((_,reject)=>{registrationTimer=setTimeout(()=>reject(Error('Isolation startup timeout')),2500);})
+          ]);
+        }finally{clearTimeout(registrationTimer);}
+        await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(r,1500))]);
+        if(!navigator.serviceWorker.controller)await new Promise(resolve=>{
+          const finish=()=>{clearTimeout(timer);navigator.serviceWorker.removeEventListener('controllerchange',finish);resolve();};
+          const timer=setTimeout(finish,1000);
+          navigator.serviceWorker.addEventListener('controllerchange',finish,{once:true});
+          if(navigator.serviceWorker.controller)finish();
+        });
         if(navigator.serviceWorker.controller){location.reload();return;}
       }
     }catch{ /* Continue with the non-threaded browser runtime. */ }
   }
-  const gate=document.querySelector('#gate'), form=document.querySelector('#password-form'), input=document.querySelector('#pass'), button=document.querySelector('#unlock'), error=document.querySelector('#gate-error');
+  // The gate's readiness script must not be held hostage by an external,
+  // parser-blocking download. Load the runtime after the isolation decision and
+  // keep preparation bounded so a stalled request gets a visible recovery path.
+  const loadRuntime=()=>new Promise(resolve=>{
+    const script=document.createElement('script');
+    let finished=false;
+    const finish=ok=>{if(finished)return;finished=true;clearTimeout(timer);script.onload=null;script.onerror=null;
+      if(!ok)script.remove();resolve(ok&&!!globalThis.rive?.Rive&&!!globalThis.rive?.RuntimeLoader);};
+    const timer=setTimeout(()=>finish(false),12000);
+    script.onload=()=>finish(true);script.onerror=()=>finish(false);
+    script.async=true;script.src=new URL('runtime/rive.js',location.href).href;
+    document.head.appendChild(script);
+  });
+  if(!await loadRuntime()){
+    showStartupError('Game runtime unavailable. Check your connection and reload.'); return;
+  }
   let gameBytes;
   await new Promise(resolve=>{
     form.addEventListener('submit',async event=>{
-      event.preventDefault(); if(button.disabled)return;
-      button.disabled=true; button.textContent='Unlocking…'; error.textContent='';
+      event.preventDefault(); if(button.disabled||input.disabled)return;
+      const suppliedPassword=input.value;
+      button.disabled=true; input.disabled=true; form.setAttribute('aria-busy','true');
+      button.textContent='Unlocking…'; error.textContent='';
+      let fetchTimer;
+      const controller=new AbortController();
       try{
-        if(!window.crypto?.subtle)throw Error('Secure browser required');
-        const response=await fetch('game.enc',{cache:'no-store'});
+        fetchTimer=setTimeout(()=>controller.abort(),15000);
+        const response=await fetch('game.enc',{cache:'no-store',signal:controller.signal});
         if(!response.ok)throw Error('Build unavailable');
         const bytes=new Uint8Array(await response.arrayBuffer());
+        clearTimeout(fetchTimer);
         if(bytes.length<45)throw Error('Build unavailable');
-        const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(input.value),'PBKDF2',false,['deriveKey']);
+        const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(suppliedPassword),'PBKDF2',false,['deriveKey']);
         const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes.slice(0,16),iterations:600000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['decrypt']);
         gameBytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(16,28)},key,bytes.slice(28));
         input.blur(); input.value=''; gate.hidden=true; gate.remove(); resolve();
       }catch(err){
-        input.value=''; input.focus();
+        input.value='';
+        setReady();
         error.textContent=err.name==='OperationError'?'Incorrect password. Please try again.':'Unable to unlock. Check your connection and try again.';
-        button.disabled=false; button.textContent='Unlock & play';
-      }
+        input.focus();
+      }finally{clearTimeout(fetchTimer);}
     });
+    // Publish readiness only after the actual listener is installed.
+    setReady();
   });
   const canvas=document.querySelector('#game'), loading=document.querySelector('#loading');
   const gameHost=canvas.parentElement; const lockGameTextInput=el=>{if(el instanceof HTMLInputElement && gameHost.contains(el)){el.readOnly=true; el.inputMode='none';}}; const protectGameInputs=()=>gameHost.querySelectorAll('input').forEach(lockGameTextInput); new MutationObserver(protectGameInputs).observe(gameHost,{childList:true,subtree:true}); gameHost.addEventListener('focusin',event=>lockGameTextInput(event.target),true); protectGameInputs(); const audioContexts=new Map(); const trackAudioContext=ctx=>{ const record={wasRunning:ctx.state==='running',explicitSuspend:false,lastResume:0}; const originalSuspend=ctx.suspend, originalResume=ctx.resume; try { ctx.suspend=function(...args){record.explicitSuspend=true;return originalSuspend.apply(this,args);}; ctx.resume=function(...args){record.explicitSuspend=false;return originalResume.apply(this,args);}; if(ctx.suspend===originalSuspend||ctx.resume===originalResume)return ctx; record.resume=()=>originalResume.call(ctx); audioContexts.set(ctx,record); ctx.addEventListener('statechange',()=>{ if(ctx.state==='running')record.wasRunning=true; else if(ctx.state==='closed')audioContexts.delete(ctx); }); }catch{/* An unpatchable context retains its normal behavior. */} return ctx; }; const wrappedAudioConstructors=new Map(); for(const name of ['AudioContext','webkitAudioContext']){ const Native=window[name]; if(typeof Native!=='function')continue; try{ let Wrapped=wrappedAudioConstructors.get(Native); if(!Wrapped){ Wrapped=new Proxy(Native,{construct(target,args,newTarget){ return trackAudioContext(Reflect.construct(target,args,newTarget)); }}); wrappedAudioConstructors.set(Native,Wrapped); } window[name]=Wrapped; }catch{/* An unavailable alias does not prevent the game from starting. */} } const recoverGameAudio=event=>{ if(!event.isTrusted||document.hidden||!loading.hidden||!gameHost.contains(event.target))return; const now=Date.now(); for(const [ctx,record] of audioContexts){ if(record.explicitSuspend||!record.wasRunning|| !['suspended','interrupted'].includes(ctx.state)||now-record.lastResume<500)continue; record.lastResume=now; try{Promise.resolve(record.resume()).catch(()=>{});}catch{/* retry on the next gesture */} } }; for(const type of ['pointerup','touchend','keydown'])gameHost.addEventListener(type,recoverGameAudio,{capture:true,passive:true}); const base=new URL('runtime/',location.href);
